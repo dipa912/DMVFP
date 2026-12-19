@@ -4,7 +4,6 @@ from typing import Dict, List, Optional, Tuple
 import joblib
 import numpy as np
 import pandas as pd
-import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
@@ -38,7 +37,7 @@ except Exception:
 # KONFIGURASI HALAMAN
 # ==========================================
 st.set_page_config(
-    page_title="KlinikaStroke — Analisis & Skrining Risiko Stroke",
+    page_title="StrokeScreen — Sistem Skrining & Evaluasi Risiko Stroke",
     page_icon="✚",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -74,10 +73,11 @@ PALETTE = {
 st.markdown(
     """
     <style>
-    @import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@500;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap');
+    @import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap');
 
-    html, body, [class*="css"] {
-        font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    html, body, [class*="css"], .stApp, button, input, select, textarea,
+    .stMarkdown, .stText, .stCaption, [data-testid="stWidgetLabel"] {
+        font-family: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif !important;
         color: #1C1917;
     }
 
@@ -94,59 +94,63 @@ st.markdown(
     #MainMenu {visibility: hidden;}
     footer {visibility: hidden;}
     header[data-testid="stHeader"] {background: rgba(247, 246, 242, 0.85);}
+    [data-testid="stHeaderActionElements"] {display: none !important;}
 
-    /* Editorial Masthead (Light, Paper-First, No Dark Gradient Box) */
+    /* Editorial Masthead */
     .masthead {
         background: #FFFFFF;
         border: 1px solid #E5E0D8;
         border-top: 4px solid #273C75;
-        border-radius: 10px;
-        padding: 1.65rem 2rem 1.35rem 2rem;
+        border-radius: 12px;
+        padding: 1.7rem 2rem 1.4rem 2rem;
         margin-bottom: 1.15rem;
     }
     .masthead-top {
-        display: flex;
-        justify-content: space-between;
-        align-items: flex-start;
-        flex-wrap: wrap;
-        gap: 1rem;
         padding-bottom: 1.15rem;
         border-bottom: 1px solid #ECE8E1;
     }
     .masthead-kicker {
-        font-family: 'IBM Plex Mono', monospace;
-        font-size: 0.71rem;
-        font-weight: 600;
-        letter-spacing: 0.11em;
+        font-family: 'Manrope', sans-serif;
+        font-size: 0.74rem;
+        font-weight: 700;
+        letter-spacing: 0.09em;
         text-transform: uppercase;
         color: #273C75;
         margin-bottom: 0.35rem;
     }
     .masthead-title {
-        font-family: 'Source Serif 4', Georgia, serif;
+        font-family: 'Manrope', sans-serif;
         font-size: 2.15rem;
-        font-weight: 700;
+        font-weight: 800;
         line-height: 1.15;
-        letter-spacing: -0.02em;
+        letter-spacing: -0.03em;
         color: #1C1917;
-        margin: 0 0 0.4rem 0;
+        margin: 0 0 0.45rem 0;
     }
     .masthead-sub {
-        font-size: 0.93rem;
-        line-height: 1.5;
+        font-size: 0.94rem;
+        line-height: 1.55;
         color: #57534E;
-        max-width: 760px;
-        margin: 0;
+        max-width: 860px;
+        margin: 0 0 0.95rem 0;
     }
-    .masthead-meta {
-        text-align: right;
-        font-family: 'IBM Plex Mono', monospace;
-        font-size: 0.74rem;
-        color: #78716C;
-        line-height: 1.7;
+    .masthead-meta-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
     }
-    .masthead-meta strong {
+    .meta-chip {
+        background: #F7F6F2;
+        border: 1px solid #E5E0D8;
+        color: #44403C;
+        font-size: 0.78rem;
+        font-weight: 500;
+        padding: 0.28rem 0.72rem;
+        border-radius: 999px;
+    }
+    .meta-chip strong {
         color: #1C1917;
+        font-weight: 700;
     }
 
     /* Inline Typographic Stat Strip */
@@ -154,7 +158,7 @@ st.markdown(
         display: grid;
         grid-template-columns: repeat(4, 1fr);
         gap: 0;
-        padding-top: 1.05rem;
+        padding-top: 1.1rem;
     }
     @media (max-width: 820px) {
         .stat-strip {
@@ -174,24 +178,26 @@ st.markdown(
         padding-right: 0;
     }
     .stat-label {
-        font-size: 0.73rem;
-        font-weight: 600;
+        font-size: 0.72rem;
+        font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.06em;
         color: #78716C;
         margin-bottom: 0.25rem;
     }
     .stat-number {
-        font-family: 'IBM Plex Mono', monospace;
-        font-size: 1.6rem;
-        font-weight: 700;
+        font-family: 'Manrope', sans-serif;
+        font-variant-numeric: tabular-nums;
+        font-size: 1.65rem;
+        font-weight: 800;
+        letter-spacing: -0.02em;
         color: #1C1917;
         line-height: 1.15;
     }
     .stat-note {
-        font-size: 0.78rem;
+        font-size: 0.79rem;
         color: #57534E;
-        margin-top: 0.2rem;
+        margin-top: 0.22rem;
     }
 
     /* Minimalist Underlined Horizontal Tabs */
@@ -203,6 +209,7 @@ st.markdown(
         margin-bottom: 1.35rem;
     }
     .stTabs [data-baseweb="tab"] {
+        font-family: 'Manrope', sans-serif !important;
         height: 46px;
         padding: 0 0.15rem;
         background: transparent;
@@ -220,28 +227,29 @@ st.markdown(
         color: #273C75 !important;
         border-bottom: 3px solid #273C75 !important;
         background: transparent !important;
+        font-weight: 700;
     }
     .stTabs [data-baseweb="tab-highlight"] {
         display: none;
     }
 
-    /* Editorial Section Headings */
+    /* Section Headings */
     .sec-tag {
-        font-family: 'IBM Plex Mono', monospace;
-        font-size: 0.69rem;
-        font-weight: 600;
-        letter-spacing: 0.1em;
+        font-family: 'Manrope', sans-serif;
+        font-size: 0.71rem;
+        font-weight: 700;
+        letter-spacing: 0.08em;
         text-transform: uppercase;
         color: #273C75;
-        margin-bottom: 0.15rem;
+        margin-bottom: 0.18rem;
     }
     .sec-head {
-        font-family: 'Source Serif 4', Georgia, serif;
-        font-size: 1.35rem;
-        font-weight: 700;
+        font-family: 'Manrope', sans-serif;
+        font-size: 1.3rem;
+        font-weight: 800;
         color: #1C1917;
         margin: 0 0 0.25rem 0;
-        letter-spacing: -0.015em;
+        letter-spacing: -0.02em;
     }
     .sec-sub {
         font-size: 0.87rem;
@@ -250,20 +258,11 @@ st.markdown(
         line-height: 1.5;
     }
 
-    /* Clean Content Cards */
-    .paper-card {
-        background: #FFFFFF;
-        border: 1px solid #E5E0D8;
-        border-radius: 10px;
-        padding: 1.25rem 1.45rem;
-        margin-bottom: 1rem;
-    }
-
     /* Verdict Banner + Horizontal Risk Spectrum */
     .verdict-box {
         background: #FFFFFF;
         border: 1px solid #E5E0D8;
-        border-radius: 10px;
+        border-radius: 12px;
         padding: 1.35rem 1.5rem;
         margin-bottom: 1rem;
     }
@@ -276,18 +275,20 @@ st.markdown(
         margin-bottom: 0.9rem;
     }
     .verdict-score {
-        font-family: 'IBM Plex Mono', monospace;
-        font-size: 2.35rem;
-        font-weight: 700;
+        font-family: 'Manrope', sans-serif;
+        font-variant-numeric: tabular-nums;
+        font-size: 2.45rem;
+        font-weight: 800;
+        letter-spacing: -0.03em;
         line-height: 1;
     }
     .pill {
         display: inline-block;
-        font-size: 0.76rem;
+        font-size: 0.75rem;
         font-weight: 700;
-        letter-spacing: 0.04em;
+        letter-spacing: 0.03em;
         text-transform: uppercase;
-        padding: 0.3rem 0.75rem;
+        padding: 0.32rem 0.78rem;
         border-radius: 6px;
     }
     .pill-high { background: #FDF1EE; color: #A6341E; border: 1px solid #F2C6BC; }
@@ -296,7 +297,7 @@ st.markdown(
 
     .spectrum-wrap {
         position: relative;
-        margin: 0.8rem 0 0.55rem 0;
+        margin: 0.85rem 0 0.55rem 0;
     }
     .spectrum-track {
         height: 12px;
@@ -328,8 +329,9 @@ st.markdown(
     .spectrum-scale {
         display: flex;
         justify-content: space-between;
-        font-family: 'IBM Plex Mono', monospace;
-        font-size: 0.71rem;
+        font-variant-numeric: tabular-nums;
+        font-size: 0.74rem;
+        font-weight: 600;
         color: #78716C;
         margin-top: 0.45rem;
     }
@@ -339,11 +341,11 @@ st.markdown(
         background: #FBFBF9;
         border: 1px solid #E5E0D8;
         border-left: 3px solid #273C75;
-        border-radius: 6px;
-        padding: 0.75rem 1rem;
+        border-radius: 8px;
+        padding: 0.8rem 1rem;
         font-size: 0.86rem;
         color: #44403C;
-        line-height: 1.5;
+        line-height: 1.55;
     }
 
     /* Pipeline Step Cards */
@@ -355,43 +357,43 @@ st.markdown(
         height: 100%;
     }
     .step-num {
-        font-family: 'IBM Plex Mono', monospace;
         font-size: 0.72rem;
-        font-weight: 700;
+        font-weight: 800;
+        letter-spacing: 0.06em;
         color: #273C75;
         margin-bottom: 0.35rem;
     }
     .step-title {
         font-weight: 700;
-        font-size: 0.92rem;
+        font-size: 0.93rem;
         color: #1C1917;
         margin-bottom: 0.3rem;
     }
     .step-body {
         font-size: 0.8rem;
         color: #57534E;
-        line-height: 1.45;
+        line-height: 1.48;
     }
 
     /* Mini Metric Row (Live Threshold Explorer) */
     .mini-metric {
         background: #FFFFFF;
         border: 1px solid #E5E0D8;
-        border-radius: 8px;
-        padding: 0.7rem 0.9rem;
+        border-radius: 10px;
+        padding: 0.75rem 0.9rem;
         text-align: center;
     }
     .mini-metric-lbl {
-        font-size: 0.69rem;
-        font-weight: 600;
+        font-size: 0.7rem;
+        font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.06em;
         color: #78716C;
     }
     .mini-metric-val {
-        font-family: 'IBM Plex Mono', monospace;
-        font-size: 1.3rem;
-        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+        font-size: 1.35rem;
+        font-weight: 800;
         color: #1C1917;
         margin-top: 0.15rem;
     }
@@ -403,7 +405,7 @@ st.markdown(
         background: #FFFFFF;
         color: #1C1917;
         font-weight: 600;
-        font-size: 0.82rem;
+        font-size: 0.83rem;
         padding: 0.45rem 0.75rem;
         transition: border-color 0.15s ease, background-color 0.15s ease;
     }
@@ -489,12 +491,12 @@ def style_fig(fig: go.Figure, height: int = 380, show_legend: bool = True) -> go
         height=height,
         paper_bgcolor="#FFFFFF",
         plot_bgcolor="#FFFFFF",
-        font=dict(family="DM Sans, sans-serif", size=12, color="#292524"),
+        font=dict(family="Manrope, sans-serif", size=12, color="#292524"),
         margin=dict(l=20, r=20, t=34, b=22),
         hoverlabel=dict(
             bgcolor="#1C1917",
             bordercolor="#1C1917",
-            font=dict(family="DM Sans, sans-serif", size=12, color="#FFFFFF"),
+            font=dict(family="Manrope, sans-serif", size=12, color="#FFFFFF"),
         ),
         xaxis=dict(
             showgrid=True,
@@ -733,19 +735,17 @@ st.markdown(
     f"""
     <div class="masthead">
         <div class="masthead-top">
-            <div>
-                <div class="masthead-kicker">DATA MINING &amp; VISUALISASI &middot; ANALISIS RISIKO KLINIS</div>
-                <h1 class="masthead-title">KlinikaStroke</h1>
-                <p class="masthead-sub">
-                    Aplikasi analisis faktor risiko dan skrining prediktif stroke menggunakan
-                    <strong>Logistic Regression, Random Forest, dan XGBoost</strong> dengan penanganan
-                    ketidakseimbangan data (<em>SMOTE</em>) serta optimasi <em>F2-Score</em>.
-                </p>
-            </div>
-            <div class="masthead-meta">
-                <div><strong>Dataset</strong>: Stroke Prediction (Kaggle)</div>
-                <div><strong>Validasi</strong>: Stratified 5-Fold CV</div>
-                <div><strong>Model Utama</strong>: Logistic Regression (C=0.01)</div>
+            <div class="masthead-kicker">DATA MINING &amp; VISUALISASI &middot; ANALISIS RISIKO KLINIS</div>
+            <div class="masthead-title">StrokeScreen</div>
+            <p class="masthead-sub">
+                Sistem Skrining &amp; Evaluasi Risiko Stroke menggunakan
+                <strong>Logistic Regression, Random Forest, dan XGBoost</strong> dengan penanganan
+                ketidakseimbangan data (<em>SMOTE</em>) serta optimasi <em>F2-Score</em>.
+            </p>
+            <div class="masthead-meta-bar">
+                <span class="meta-chip"><strong>Dataset:</strong> Stroke Prediction (Kaggle)</span>
+                <span class="meta-chip"><strong>Validasi:</strong> Stratified 5-Fold CV</span>
+                <span class="meta-chip"><strong>Model Utama:</strong> Logistic Regression (C = 0.01)</span>
             </div>
         </div>
         <div class="stat-strip">
@@ -1478,7 +1478,7 @@ with tab_eda:
 
         with r1_b:
             st.markdown(
-                '<div class="sec-tag">EFEK KOMULATIF KLINIS</div>'
+                '<div class="sec-tag">EFEK KUMULATIF KLINIS</div>'
                 '<div class="sec-head">Prevalensi Stroke Menurut Profil Komorbid</div>',
                 unsafe_allow_html=True,
             )
