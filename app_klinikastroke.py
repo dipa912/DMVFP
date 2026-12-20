@@ -1,29 +1,33 @@
 import os
 from typing import Dict, List, Optional, Tuple
 
-import joblib
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from scipy.stats import chi2_contingency, mannwhitneyu
 
 from imblearn.over_sampling import SMOTE
-from imblearn.pipeline import Pipeline
+from imblearn.pipeline import Pipeline as ImbPipeline
+from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.feature_selection import mutual_info_classif
+from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score,
+    average_precision_score,
     confusion_matrix,
     f1_score,
     fbeta_score,
+    precision_recall_curve,
     precision_score,
     recall_score,
     roc_auc_score,
     roc_curve,
 )
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import Pipeline as SkPipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 try:
     from xgboost import XGBClassifier
@@ -131,7 +135,7 @@ st.markdown(
         font-size: 0.94rem;
         line-height: 1.55;
         color: #57534E;
-        max-width: 860px;
+        max-width: 880px;
         margin: 0 0 0.95rem 0;
     }
     .masthead-meta-bar {
@@ -421,70 +425,97 @@ st.markdown(
 
 
 # ==========================================
-# KONSTANTA & BENCHMARK DARI NOTEBOOK
+# KONSTANTA & TABEL RESMI ARTIKEL / PPT
 # ==========================================
-CAT_COLS = [
-    "gender",
-    "ever_married",
-    "work_type",
-    "Residence_type",
-    "smoking_status",
-]
+NUM_COLS = ["age", "avg_glucose_level", "bmi"]
+CAT_COLS = ["hypertension", "heart_disease", "ever_married", "work_type", "smoking_status"]
+SELECTED_FEATURES = NUM_COLS + CAT_COLS  # 8 prediktor signifikan (gender & Residence_type dikeluarkan)
 
-FEATURE_LABELS_ID = {
-    "age": "Usia",
-    "hypertension": "Riwayat Hipertensi",
-    "heart_disease": "Penyakit Jantung",
-    "avg_glucose_level": "Kadar Glukosa Darah",
-    "bmi": "Indeks Massa Tubuh (BMI)",
-    "gender_Male": "Jenis Kelamin: Laki-laki",
-    "ever_married_Yes": "Pernah Menikah",
-    "work_type_Never_worked": "Belum Pernah Bekerja",
-    "work_type_Private": "Pekerja Swasta",
-    "work_type_Self-employed": "Wiraswasta",
-    "work_type_children": "Kategori Anak-anak",
-    "Residence_type_Urban": "Tinggal di Perkotaan",
-    "smoking_status_formerly smoked": "Mantan Perokok",
-    "smoking_status_never smoked": "Tidak Pernah Merokok",
-    "smoking_status_smokes": "Perokok Aktif",
+OPTIMAL_THRESHOLDS = {
+    "Logistic Regression": 0.53,
+    "Random Forest": 0.24,
+    "XGBoost": 0.18,
 }
 
-CV_BASELINE_DF = pd.DataFrame(
-    {
-        "Model": ["Logistic Regression", "Random Forest", "XGBoost"],
-        "Recall": [0.794, 0.106, 0.136],
-        "Precision": [0.136, 0.112, 0.172],
-        "F1-Score": [0.232, 0.108, 0.150],
-        "ROC-AUC": [0.837, 0.787, 0.786],
-    }
-).set_index("Model")
+FEATURE_LABELS_ID = {
+    "num__age": "Usia (terstandardisasi)",
+    "num__avg_glucose_level": "Kadar Glukosa (terstandardisasi)",
+    "num__bmi": "BMI (terstandardisasi)",
+    "cat__hypertension_1": "Hipertensi = Ya",
+    "cat__heart_disease_1": "Penyakit Jantung = Ya",
+    "cat__ever_married_Yes": "Pernah Menikah = Ya",
+    "cat__work_type_Govt_job": "Pekerjaan: PNS / Pemerintahan",
+    "cat__work_type_Never_worked": "Pekerjaan: Belum Bekerja",
+    "cat__work_type_Private": "Pekerjaan: Swasta",
+    "cat__work_type_Self-employed": "Pekerjaan: Wiraswasta",
+    "cat__work_type_children": "Pekerjaan: Anak-anak",
+    "cat__smoking_status_Unknown": "Status Merokok: Unknown",
+    "cat__smoking_status_formerly smoked": "Mantan Perokok",
+    "cat__smoking_status_never smoked": "Tidak Pernah Merokok",
+    "cat__smoking_status_smokes": "Perokok Aktif",
+}
 
-TUNING_SUMMARY_DF = pd.DataFrame(
+# Tabel 4 Artikel: Hyperparameter Terbaik & Ambang Keputusan Optimal
+TUNING_TABLE_DF = pd.DataFrame(
     {
         "Model": ["Logistic Regression", "Random Forest", "XGBoost"],
         "Hyperparameter Terbaik": [
             "C = 0.01",
-            "n_estimators = 200, max_depth = 5, min_samples_leaf = 20",
-            "n_estimators = 200, max_depth = 2, learning_rate = 0.05",
+            "n_estimators = 400, max_depth = 8, min_samples_leaf = 10",
+            "n_estimators = 200, max_depth = 4, learning_rate = 0.03",
         ],
-        "F2-Score (5-Fold CV)": [0.412, 0.373, 0.336],
+        "ROC-AUC CV": [0.838, 0.814, 0.814],
+        "F2 CV": [0.403, 0.383, 0.378],
+        "Ambang t*": [0.53, 0.24, 0.18],
     }
 ).set_index("Model")
 
-TEST_EVAL_BENCHMARK_DF = pd.DataFrame(
-    {
-        "Model": ["Logistic Regression", "Random Forest", "XGBoost"],
-        "Accuracy": [0.738, 0.672, 0.780],
-        "Recall": [0.800, 0.820, 0.700],
-        "Precision": [0.134, 0.112, 0.143],
-        "F1-Score": [0.230, 0.197, 0.237],
-        "ROC-AUC": [0.840, 0.808, 0.826],
-    }
-).set_index("Model")
+# Tabel 5 Artikel: Kinerja Model pada Data Uji (n = 1.022, 50 stroke) untuk 3 Skenario
+EVAL_TABLES = {
+    "SMOTE + Ambang Optimal F2": pd.DataFrame(
+        {
+            "Model": ["Logistic Regression", "Random Forest", "XGBoost"],
+            "Ambang t*": [0.53, 0.24, 0.18],
+            "Akurasi": [0.752, 0.727, 0.752],
+            "Recall": [0.800, 0.760, 0.740],
+            "Precision": [0.141, 0.125, 0.134],
+            "F1": [0.240, 0.214, 0.226],
+            "F2": [0.414, 0.376, 0.388],
+            "ROC-AUC": [0.841, 0.804, 0.823],
+            "PR-AUC": [0.267, 0.196, 0.238],
+        }
+    ).set_index("Model"),
+    "SMOTE (t = 0.50)": pd.DataFrame(
+        {
+            "Model": ["Logistic Regression", "Random Forest", "XGBoost"],
+            "Ambang t": [0.50, 0.50, 0.50],
+            "Akurasi": [0.724, 0.933, 0.942],
+            "Recall": [0.800, 0.200, 0.140],
+            "Precision": [0.128, 0.256, 0.304],
+            "F1": [0.221, 0.225, 0.192],
+            "F2": [0.391, 0.209, 0.157],
+            "ROC-AUC": [0.841, 0.804, 0.823],
+            "PR-AUC": [0.267, 0.196, 0.238],
+        }
+    ).set_index("Model"),
+    "Tanpa SMOTE (t = 0.50)": pd.DataFrame(
+        {
+            "Model": ["Logistic Regression", "Random Forest", "XGBoost"],
+            "Ambang t": [0.50, 0.50, 0.50],
+            "Akurasi": [0.952, 0.948, 0.939],
+            "Recall": [0.020, 0.020, 0.040],
+            "Precision": [1.000, 0.200, 0.125],
+            "F1": [0.039, 0.036, 0.061],
+            "F2": [0.025, 0.024, 0.046],
+            "ROC-AUC": [0.840, 0.782, 0.784],
+            "PR-AUC": [0.273, 0.144, 0.132],
+        }
+    ).set_index("Model"),
+}
 
 
 # ==========================================
-# HELPER PLOTLY (STORYTELLING WITH DATA STYLE)
+# HELPER PLOTLY (EDITORIAL STYLE)
 # ==========================================
 def style_fig(fig: go.Figure, height: int = 380, show_legend: bool = True) -> go.Figure:
     fig.update_layout(
@@ -530,9 +561,10 @@ def style_fig(fig: go.Figure, height: int = 380, show_legend: bool = True) -> go
 
 
 # ==========================================
-# DATA LOADING & MODEL TRAINING / LOADING
+# DATA LOADING & PIPELINE (100% SINKRON ARTIKEL & PPT)
 # ==========================================
-def clean_stroke_dataframe(df_raw: pd.DataFrame) -> pd.DataFrame:
+def preprocess_raw_base(df_raw: pd.DataFrame) -> pd.DataFrame:
+    """Menghapus id dan 1 observasi gender='Other', mempertahankan NaN pada bmi untuk imputasi di dalam pipeline."""
     df = df_raw.copy()
     if "id" in df.columns:
         df = df.drop(columns="id")
@@ -540,100 +572,159 @@ def clean_stroke_dataframe(df_raw: pd.DataFrame) -> pd.DataFrame:
         df = df[df["gender"] != "Other"].copy()
     if "bmi" in df.columns:
         df["bmi"] = pd.to_numeric(df["bmi"], errors="coerce")
-        df["bmi"] = df["bmi"].fillna(df["bmi"].median())
     return df.reset_index(drop=True)
 
 
 @st.cache_data
-def load_clean_data() -> Tuple[Optional[pd.DataFrame], Optional[str]]:
+def load_base_data() -> Tuple[Optional[pd.DataFrame], Optional[str]]:
     candidates = [
-        "dataset_stroke_bersih.xlsx",
         "healthcare-dataset-stroke-data.csv",
         "healthcare-dataset-stroke-data (1).csv",
+        "dataset_stroke_bersih.xlsx",
     ]
     for path in candidates:
         if os.path.exists(path):
             raw = pd.read_excel(path) if path.endswith(".xlsx") else pd.read_csv(path)
-            return clean_stroke_dataframe(raw), path
+            return preprocess_raw_base(raw), path
     return None, None
 
 
-def prepare_features(df_clean: pd.DataFrame) -> Tuple[pd.DataFrame, pd.Series]:
-    drop_extra = [
-        c for c in ["stroke_label", "age_decade", "komorbid"] if c in df_clean.columns
-    ]
-    base = df_clean.drop(columns=drop_extra)
-    df_model = pd.get_dummies(base, columns=CAT_COLS, drop_first=True, dtype=int)
-    return df_model.drop(columns="stroke"), df_model["stroke"]
+@st.cache_data
+def compute_feature_selection_table(df_base: pd.DataFrame) -> pd.DataFrame:
+    """Uji Mann-Whitney U (numerik) & Chi-square (kategorik) sesuai Tabel 3 Artikel."""
+    rows = []
+    for col in NUM_COLS:
+        s0 = df_base[df_base["stroke"] == 0][col].dropna()
+        s1 = df_base[df_base["stroke"] == 1][col].dropna()
+        u_stat, p_val = mannwhitneyu(s1, s0)
+        r_rb = 2 * u_stat / (len(s1) * len(s0)) - 1
+        rows.append(
+            {
+                "Variabel": col,
+                "Uji": "Mann-Whitney U",
+                "Statistik": round(float(u_stat), 1),
+                "p-value": "< 0.001" if p_val < 0.001 else f"{p_val:.3f}",
+                "Ukuran Efek": round(float(r_rb), 3),
+                "Keputusan": "Dipilih" if p_val < 0.05 else "Tidak dipilih",
+            }
+        )
+
+    all_cat = ["heart_disease", "hypertension", "ever_married", "work_type", "smoking_status", "Residence_type", "gender"]
+    for col in all_cat:
+        if col not in df_base.columns:
+            continue
+        ct = pd.crosstab(df_base[col], df_base["stroke"])
+        chi2, p_val, _, _ = chi2_contingency(ct)
+        v_cramer = np.sqrt(chi2 / (len(df_base) * (min(ct.shape) - 1)))
+        rows.append(
+            {
+                "Variabel": col,
+                "Uji": "Chi-square",
+                "Statistik": round(float(chi2), 2),
+                "p-value": "< 0.001" if p_val < 0.001 else f"{p_val:.3f}",
+                "Ukuran Efek": round(float(v_cramer), 3),
+                "Keputusan": "Dipilih" if p_val < 0.05 else "Tidak dipilih",
+            }
+        )
+
+    res = pd.DataFrame(rows).sort_values(
+        by=["Keputusan", "Ukuran Efek"], ascending=[True, False]
+    ).reset_index(drop=True)
+    return res
 
 
 @st.cache_resource
-def load_models_and_splits(df_clean: pd.DataFrame):
-    X, y = prepare_features(df_clean)
+def train_article_pipelines(df_base: pd.DataFrame):
+    """
+    Melatih ulang pipeline bebas data leakage sesuai Artikel & PPT:
+    - 8 fitur terpilih (tanpa gender & Residence_type)
+    - Stratified split 80:20 (random_state=42)
+    - Imputasi median BMI di dalam pipeline (dari data latih)
+    - Z-score hanya untuk fitur numerik pada Logistic Regression
+    - OneHotEncoder(drop='if_binary') untuk fitur kategorik/biner
+    - SMOTE(k_neighbors=5, random_state=42) hanya pada data latih
+    """
+    X = df_base[SELECTED_FEATURES].copy()
+    y = df_base["stroke"].astype(int).copy()
+
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=0.2, stratify=y, random_state=42
     )
 
-    lr_model = None
-    feature_cols = list(X.columns)
-
-    if os.path.exists("model_stroke_lr.pkl") and os.path.exists("kolom_fitur.pkl"):
-        try:
-            loaded_lr = joblib.load("model_stroke_lr.pkl")
-            loaded_cols = list(joblib.load("kolom_fitur.pkl"))
-            _ = loaded_lr.predict_proba(X_test.reindex(columns=loaded_cols, fill_value=0).iloc[:2])
-            lr_model = loaded_lr
-            feature_cols = loaded_cols
-        except Exception:
-            lr_model = None
-
-    if lr_model is None:
-        lr_model = Pipeline(
-            [
-                ("scaler", StandardScaler()),
-                ("smote", SMOTE(random_state=42)),
-                ("model", LogisticRegression(C=0.01, max_iter=1000)),
-            ]
-        )
-        lr_model.fit(X_train, y_train)
-
-    X_tr = X_train.reindex(columns=feature_cols, fill_value=0)
-    X_te = X_test.reindex(columns=feature_cols, fill_value=0)
-
-    rf_model = Pipeline(
+    pre_lr = ColumnTransformer(
         [
-            ("scaler", StandardScaler()),
-            ("smote", SMOTE(random_state=42)),
+            (
+                "num",
+                SkPipeline(
+                    [
+                        ("imputer", SimpleImputer(strategy="median")),
+                        ("scaler", StandardScaler()),
+                    ]
+                ),
+                NUM_COLS,
+            ),
+            (
+                "cat",
+                OneHotEncoder(drop="if_binary", handle_unknown="ignore", sparse_output=False),
+                CAT_COLS,
+            ),
+        ]
+    )
+
+    pre_tree = ColumnTransformer(
+        [
+            ("num", SimpleImputer(strategy="median"), NUM_COLS),
+            (
+                "cat",
+                OneHotEncoder(drop="if_binary", handle_unknown="ignore", sparse_output=False),
+                CAT_COLS,
+            ),
+        ]
+    )
+
+    lr_pipe = ImbPipeline(
+        [
+            ("preprocess", pre_lr),
+            ("smote", SMOTE(k_neighbors=5, random_state=42)),
+            ("model", LogisticRegression(C=0.01, max_iter=1000, random_state=42)),
+        ]
+    )
+    lr_pipe.fit(X_train, y_train)
+
+    rf_pipe = ImbPipeline(
+        [
+            ("preprocess", pre_tree),
+            ("smote", SMOTE(k_neighbors=5, random_state=42)),
             (
                 "model",
                 RandomForestClassifier(
-                    n_estimators=200,
-                    max_depth=5,
-                    min_samples_leaf=20,
+                    n_estimators=400,
+                    max_depth=8,
+                    min_samples_leaf=10,
                     random_state=42,
                     n_jobs=-1,
                 ),
             ),
         ]
     )
-    rf_model.fit(X_tr, y_train)
+    rf_pipe.fit(X_train, y_train)
 
-    models_dict: Dict[str, Pipeline] = {
-        "Logistic Regression": lr_model,
-        "Random Forest": rf_model,
+    models_dict: Dict[str, ImbPipeline] = {
+        "Logistic Regression": lr_pipe,
+        "Random Forest": rf_pipe,
     }
 
     if HAS_XGB:
-        xgb_model = Pipeline(
+        xgb_pipe = ImbPipeline(
             [
-                ("scaler", StandardScaler()),
-                ("smote", SMOTE(random_state=42)),
+                ("preprocess", pre_tree),
+                ("smote", SMOTE(k_neighbors=5, random_state=42)),
                 (
                     "model",
                     XGBClassifier(
                         n_estimators=200,
-                        max_depth=2,
-                        learning_rate=0.05,
+                        max_depth=4,
+                        learning_rate=0.03,
                         random_state=42,
                         eval_metric="logloss",
                         n_jobs=-1,
@@ -641,49 +732,10 @@ def load_models_and_splits(df_clean: pd.DataFrame):
                 ),
             ]
         )
-        xgb_model.fit(X_tr, y_train)
-        models_dict["XGBoost"] = xgb_model
+        xgb_pipe.fit(X_train, y_train)
+        models_dict["XGBoost"] = xgb_pipe
 
-    mi_scores = pd.Series(
-        mutual_info_classif(X_tr, y_train, random_state=42),
-        index=feature_cols,
-    ).sort_values(ascending=True)
-
-    return lr_model, models_dict, feature_cols, X_te, y_test, mi_scores
-
-
-def build_input_row(
-    age: float,
-    hypertension: int,
-    heart_disease: int,
-    avg_glucose_level: float,
-    bmi: float,
-    gender: str,
-    ever_married: str,
-    work_type: str,
-    residence_type: str,
-    smoking_status: str,
-    feature_cols: List[str],
-) -> pd.DataFrame:
-    row = {col: 0 for col in feature_cols}
-    row["age"] = age
-    row["hypertension"] = hypertension
-    row["heart_disease"] = heart_disease
-    row["avg_glucose_level"] = avg_glucose_level
-    row["bmi"] = bmi
-
-    if gender == "Male" and "gender_Male" in row:
-        row["gender_Male"] = 1
-    if ever_married == "Yes" and "ever_married_Yes" in row:
-        row["ever_married_Yes"] = 1
-    if f"work_type_{work_type}" in row:
-        row[f"work_type_{work_type}"] = 1
-    if residence_type == "Urban" and "Residence_type_Urban" in row:
-        row["Residence_type_Urban"] = 1
-    if f"smoking_status_{smoking_status}" in row:
-        row[f"smoking_status_{smoking_status}"] = 1
-
-    return pd.DataFrame([row], columns=feature_cols)
+    return lr_pipe, models_dict, X_train, X_test, y_train, y_test
 
 
 def label_comorbidity(row: pd.Series) -> str:
@@ -698,19 +750,20 @@ def label_comorbidity(row: pd.Series) -> str:
 
 
 # ==========================================
-# MUAT DATA & ARTIFAK
+# MUAT DATA & MODEL
 # ==========================================
-df_clean, data_source = load_clean_data()
-if df_clean is None:
+df_base, data_source = load_base_data()
+if df_base is None:
     st.error(
         "Dataset tidak ditemukan. Unggah `healthcare-dataset-stroke-data.csv` atau "
         "`dataset_stroke_bersih.xlsx` pada folder yang sama dengan `app.py`."
     )
     st.stop()
 
-lr_model, models_dict, feature_cols, X_test, y_test, mi_scores = load_models_and_splits(df_clean)
+lr_pipe, models_dict, X_train, X_test, y_train, y_test = train_article_pipelines(df_base)
+fs_table = compute_feature_selection_table(df_base)
 
-df_eda_base = df_clean.copy()
+df_eda_base = df_base.copy()
 df_eda_base["stroke_label"] = df_eda_base["stroke"].map({0: "Non-Stroke", 1: "Stroke"})
 df_eda_base["age_decade"] = pd.cut(
     df_eda_base["age"],
@@ -719,13 +772,22 @@ df_eda_base["age_decade"] = pd.cut(
 )
 df_eda_base["komorbid"] = df_eda_base.apply(label_comorbidity, axis=1)
 
-total_n = len(df_clean)
-n_stroke = int(df_clean["stroke"].sum())
+# Dataset bersih terimputasi untuk pratinjau / unduh
+df_clean_download = df_base.copy()
+df_clean_download["bmi"] = df_clean_download["bmi"].fillna(df_clean_download["bmi"].median())
+
+total_n = len(df_base)
+n_stroke = int(df_base["stroke"].sum())
 pct_stroke = (n_stroke / total_n) * 100
-lr_test_prob = lr_model.predict_proba(X_test)[:, 1]
-lr_recall = recall_score(y_test, lr_test_prob >= 0.50)
+
+lr_test_prob = lr_pipe.predict_proba(X_test)[:, 1]
+lr_t_opt = OPTIMAL_THRESHOLDS["Logistic Regression"]
+lr_test_pred = (lr_test_prob >= lr_t_opt).astype(int)
+lr_recall = recall_score(y_test, lr_test_pred)
 lr_auc = roc_auc_score(y_test, lr_test_prob)
-lr_f2 = fbeta_score(y_test, lr_test_prob >= 0.50, beta=2)
+lr_prauc = average_precision_score(y_test, lr_test_prob)
+lr_f2 = fbeta_score(y_test, lr_test_pred, beta=2)
+lr_tp = int(((lr_test_pred == 1) & (y_test.values == 1)).sum())
 
 
 # ==========================================
@@ -740,19 +802,19 @@ st.markdown(
             <p class="masthead-sub">
                 Sistem Skrining &amp; Evaluasi Risiko Stroke menggunakan
                 <strong>Logistic Regression, Random Forest, dan XGBoost</strong> dengan penanganan
-                ketidakseimbangan data (<em>SMOTE</em>) serta optimasi <em>F2-Score</em>.
+                ketidakseimbangan data (<em>SMOTE</em>) serta optimasi ambang keputusan berbasis <em>F2-Score</em>.
             </p>
             <div class="masthead-meta-bar">
-                <span class="meta-chip"><strong>Dataset:</strong> Stroke Prediction (Kaggle)</span>
-                <span class="meta-chip"><strong>Validasi:</strong> Stratified 5-Fold CV</span>
-                <span class="meta-chip"><strong>Model Utama:</strong> Logistic Regression (C = 0.01)</span>
+                <span class="meta-chip"><strong>Dataset:</strong> Stroke Prediction (Kaggle, n = 5.109)</span>
+                <span class="meta-chip"><strong>Seleksi Fitur:</strong> 8 dari 10 Prediktor (p &lt; 0,05)</span>
+                <span class="meta-chip"><strong>Model Utama:</strong> Logistic Regression (C = 0,01 · t* = 0,53)</span>
             </div>
         </div>
         <div class="stat-strip">
             <div class="stat-cell">
-                <div class="stat-label">Populasi Bersih</div>
+                <div class="stat-label">Populasi Dianalisis</div>
                 <div class="stat-number">{total_n:,}</div>
-                <div class="stat-note">10 prediktor klinis &amp; demografis</div>
+                <div class="stat-note">8 prediktor signifikan (Chi-square &amp; Mann-Whitney U)</div>
             </div>
             <div class="stat-cell">
                 <div class="stat-label">Prevalensi Stroke</div>
@@ -762,12 +824,12 @@ st.markdown(
             <div class="stat-cell">
                 <div class="stat-label">Recall Model Terbaik</div>
                 <div class="stat-number" style="color:#273C75;">{lr_recall*100:.0f}%</div>
-                <div class="stat-note">40 dari 50 pasien stroke terdeteksi</div>
+                <div class="stat-note">{lr_tp} dari 50 pasien stroke terdeteksi (t* = 0,53)</div>
             </div>
             <div class="stat-cell">
-                <div class="stat-label">ROC-AUC Data Uji</div>
+                <div class="stat-label">ROC-AUC / PR-AUC Uji</div>
                 <div class="stat-number" style="color:#2E6F5E;">{lr_auc:.3f}</div>
-                <div class="stat-note">F2-Score uji {lr_f2:.3f} &middot; tanpa data leakage</div>
+                <div class="stat-note">PR-AUC {lr_prauc:.3f} &middot; F2-Score {lr_f2:.3f}</div>
             </div>
         </div>
     </div>
@@ -800,10 +862,8 @@ with tab_calc:
             bmi=31.2,
             hypertension="Ya",
             heart_disease="Ya",
-            gender="Male",
             ever_married="Yes",
             work_type="Self-employed",
-            residence_type="Urban",
             smoking_status="formerly smoked",
         ),
         "sedang": dict(
@@ -812,10 +872,8 @@ with tab_calc:
             bmi=29.0,
             hypertension="Ya",
             heart_disease="Tidak",
-            gender="Female",
             ever_married="Yes",
             work_type="Private",
-            residence_type="Urban",
             smoking_status="smokes",
         ),
         "rendah": dict(
@@ -824,10 +882,8 @@ with tab_calc:
             bmi=22.5,
             hypertension="Tidak",
             heart_disease="Tidak",
-            gender="Female",
             ever_married="No",
             work_type="Private",
-            residence_type="Rural",
             smoking_status="never smoked",
         ),
     }
@@ -844,9 +900,9 @@ with tab_calc:
 
     with left_form:
         st.markdown(
-            '<div class="sec-tag">01 / PROFIL PASIEN</div>'
+            '<div class="sec-tag">01 / PROFIL PASIEN (8 PREDIKTOR SIGNIFIKAN)</div>'
             '<div class="sec-head">Parameter Input Klinis</div>'
-            '<div class="sec-sub">Isi profil pasien atau gunakan contoh skenario klinis untuk pengujian cepat.</div>',
+            '<div class="sec-sub">Isi 8 indikator terpilih hasil seleksi fitur atau pilih skenario preset untuk pengujian cepat.</div>',
             unsafe_allow_html=True,
         )
 
@@ -856,48 +912,35 @@ with tab_calc:
         sc_c.button("Risiko Rendah", use_container_width=True, on_click=load_scenario, args=("rendah",))
 
         with st.container(border=True):
-            st.markdown("**Data Demografi**")
-            d1, d2 = st.columns(2)
-            in_age = d1.number_input("Usia (tahun)", min_value=1.0, max_value=95.0, step=1.0, key="in_age")
-            in_gender = d2.selectbox(
-                "Jenis Kelamin",
-                ["Male", "Female"],
-                format_func=lambda x: "Laki-laki" if x == "Male" else "Perempuan",
-                key="in_gender",
-            )
-            d3, d4 = st.columns(2)
-            in_married = d3.selectbox(
-                "Pernah Menikah",
-                ["Yes", "No"],
-                format_func=lambda x: "Ya" if x == "Yes" else "Tidak",
-                key="in_ever_married",
-            )
-            in_residence = d4.selectbox(
-                "Tempat Tinggal",
-                ["Urban", "Rural"],
-                format_func=lambda x: "Perkotaan" if x == "Urban" else "Pedesaan",
-                key="in_residence_type",
-            )
-
-            st.markdown("**Indikator Klinis**")
+            st.markdown("**Indikator Klinis Utama**")
             c1, c2 = st.columns(2)
-            in_glucose = c1.number_input(
+            in_age = c1.number_input("Usia (tahun)", min_value=1.0, max_value=95.0, step=1.0, key="in_age")
+            in_glucose = c2.number_input(
                 "Kadar Glukosa (mg/dL)",
                 min_value=50.0,
                 max_value=320.0,
                 step=1.0,
                 key="in_avg_glucose_level",
             )
-            in_bmi = c2.number_input(
+            c3, c4 = st.columns(2)
+            in_bmi = c3.number_input(
                 "Body Mass Index (BMI)",
                 min_value=12.0,
                 max_value=70.0,
                 step=0.1,
                 key="in_bmi",
             )
-            c3, c4 = st.columns(2)
-            in_hyp = c3.radio("Hipertensi", ["Tidak", "Ya"], horizontal=True, key="in_hypertension")
-            in_hd = c4.radio("Penyakit Jantung", ["Tidak", "Ya"], horizontal=True, key="in_heart_disease")
+            in_married = c4.selectbox(
+                "Pernah Menikah",
+                ["Yes", "No"],
+                format_func=lambda x: "Ya" if x == "Yes" else "Tidak",
+                key="in_ever_married",
+            )
+
+            st.markdown("**Riwayat Penyakit**")
+            r1, r2 = st.columns(2)
+            in_hyp = r1.radio("Hipertensi", ["Tidak", "Ya"], horizontal=True, key="in_hypertension")
+            in_hd = r2.radio("Penyakit Jantung", ["Tidak", "Ya"], horizontal=True, key="in_heart_disease")
 
             st.markdown("**Gaya Hidup & Pekerjaan**")
             g1, g2 = st.columns(2)
@@ -908,7 +951,7 @@ with tab_calc:
                     "never smoked": "Tidak Pernah Merokok",
                     "formerly smoked": "Mantan Perokok",
                     "smokes": "Perokok Aktif",
-                    "Unknown": "Tidak Diketahui",
+                    "Unknown": "Tidak Diketahui (Unknown)",
                 }[x],
                 key="in_smoking_status",
             )
@@ -925,35 +968,43 @@ with tab_calc:
                 key="in_work_type",
             )
 
-        with st.expander("Pengaturan Ambang Batas & Bantu Hitung BMI"):
+        st.caption(
+            "Catatan seleksi fitur: variabel *gender* (p = 0,560) dan *Residence_type* (p = 0,300) "
+            "tidak dimasukkan ke model karena tidak berhubungan signifikan pada uji Chi-square."
+        )
+
+        with st.expander("Pengaturan Ambang Batas (Default t* = 0,53) & Bantu Hitung BMI"):
             sim_thresh = st.slider(
                 "Ambang Batas Skrining (Threshold)",
                 min_value=0.15,
                 max_value=0.85,
-                value=0.50,
-                step=0.05,
-                help="Threshold 0.50 menghasilkan Recall 80% pada data uji. Menurunkan threshold meningkatkan sensitivitas.",
+                value=0.53,
+                step=0.01,
+                help="Ambang optimal F2-score Logistic Regression adalah 0,53 (Recall 80%, alarm palsu turun dari 272 menjadi 243).",
             )
             b1, b2 = st.columns(2)
             berat = b1.number_input("Berat Badan (kg)", 20.0, 200.0, 68.0, 0.5)
             tinggi = b2.number_input("Tinggi Badan (cm)", 80.0, 220.0, 168.0, 1.0)
             st.caption(f"Kalkulasi BMI: **{berat / ((tinggi / 100) ** 2):.1f}**")
 
-    # Prediksi real-time
-    X_in = build_input_row(
-        age=in_age,
-        hypertension=1 if in_hyp == "Ya" else 0,
-        heart_disease=1 if in_hd == "Ya" else 0,
-        avg_glucose_level=in_glucose,
-        bmi=in_bmi,
-        gender=in_gender,
-        ever_married=in_married,
-        work_type=in_work,
-        residence_type=in_residence,
-        smoking_status=in_smoke,
-        feature_cols=feature_cols,
+    # Susun DataFrame 8 fitur mentah langsung untuk pipeline
+    X_in = pd.DataFrame(
+        [
+            {
+                "age": float(in_age),
+                "avg_glucose_level": float(in_glucose),
+                "bmi": float(in_bmi),
+                "hypertension": 1 if in_hyp == "Ya" else 0,
+                "heart_disease": 1 if in_hd == "Ya" else 0,
+                "ever_married": in_married,
+                "work_type": in_work,
+                "smoking_status": in_smoke,
+            }
+        ],
+        columns=SELECTED_FEATURES,
     )
-    prob_val = float(lr_model.predict_proba(X_in)[0, 1])
+
+    prob_val = float(lr_pipe.predict_proba(X_in)[0, 1])
     prob_pct = prob_val * 100
     thresh_pct = sim_thresh * 100
 
@@ -962,23 +1013,23 @@ with tab_calc:
         pill_cls = "pill-high"
         score_color = PALETTE["terracotta"]
         verdict_msg = (
-            f"Estimasi probabilitas ({prob_pct:.1f}%) melampaui ambang batas ({thresh_pct:.0f}%). "
-            "Profil ini memiliki kemiripan tinggi dengan karakteristik pasien stroke; dianjurkan pemeriksaan klinis lanjutan."
+            f"Skor probabilitas ({prob_pct:.1f}%) melampaui ambang optimal F2 ({thresh_pct:.0f}%). "
+            "Profil ini memiliki kemiripan tinggi dengan karakteristik pasien stroke; dianjurkan evaluasi klinis lanjutan."
         )
     elif prob_val >= sim_thresh * 0.5:
         verdict_label = "Risiko Menengah — Perlu Pemantauan"
         pill_cls = "pill-mid"
         score_color = PALETTE["ochre"]
         verdict_msg = (
-            f"Estimasi probabilitas ({prob_pct:.1f}%) berada di bawah ambang tinggi ({thresh_pct:.0f}%), "
-            "namun mulai menunjukkan faktor pemicu yang patut dikendalikan secara berkala."
+            f"Skor probabilitas ({prob_pct:.1f}%) berada di bawah ambang tinggi ({thresh_pct:.0f}%), "
+            "namun mulai menunjukkan beberapa faktor risiko yang perlu dikendalikan secara berkala."
         )
     else:
         verdict_label = "Risiko Rendah"
         pill_cls = "pill-low"
         score_color = PALETTE["sage"]
         verdict_msg = (
-            f"Estimasi probabilitas ({prob_pct:.1f}%) jauh di bawah ambang skrining ({thresh_pct:.0f}%). "
+            f"Skor probabilitas ({prob_pct:.1f}%) berada jauh di bawah ambang skrining ({thresh_pct:.0f}%). "
             "Pertahankan pola hidup sehat serta kontrol berkala tekanan darah dan kadar glukosa."
         )
 
@@ -994,7 +1045,7 @@ with tab_calc:
             <div class="verdict-box">
                 <div class="verdict-top">
                     <div>
-                        <div class="stat-label" style="margin-bottom:0.3rem;">Probabilitas Risiko Stroke (Logistic Regression)</div>
+                        <div class="stat-label" style="margin-bottom:0.3rem;">Skor Risiko Stroke (Logistic Regression + SMOTE)</div>
                         <div class="verdict-score" style="color:{score_color};">{prob_pct:.1f}%</div>
                     </div>
                     <span class="pill {pill_cls}">{verdict_label}</span>
@@ -1006,7 +1057,7 @@ with tab_calc:
                     </div>
                     <div class="spectrum-scale">
                         <span>0% (Aman)</span>
-                        <span>Ambang Batas: {thresh_pct:.0f}%</span>
+                        <span>Ambang Optimal F2: {thresh_pct:.0f}%</span>
                         <span>100% (Kritis)</span>
                     </div>
                 </div>
@@ -1038,13 +1089,13 @@ with tab_calc:
             grid_vals = np.linspace(20, 85, 45)
             sim_rows = pd.concat([X_in] * len(grid_vals), ignore_index=True)
             sim_rows["age"] = grid_vals
-            probs_curve = lr_model.predict_proba(sim_rows)[:, 1] * 100
+            probs_curve = lr_pipe.predict_proba(sim_rows)[:, 1] * 100
             cur_x, x_lbl = in_age, "Usia (tahun)"
         else:
             grid_vals = np.linspace(60, 270, 45)
             sim_rows = pd.concat([X_in] * len(grid_vals), ignore_index=True)
             sim_rows["avg_glucose_level"] = grid_vals
-            probs_curve = lr_model.predict_proba(sim_rows)[:, 1] * 100
+            probs_curve = lr_pipe.predict_proba(sim_rows)[:, 1] * 100
             cur_x, x_lbl = in_glucose, "Kadar Glukosa Darah (mg/dL)"
 
         fig_wi = go.Figure()
@@ -1057,14 +1108,14 @@ with tab_calc:
                 line=dict(color=PALETTE["cobalt"], width=2.8),
                 fill="tozeroy",
                 fillcolor="rgba(39, 60, 117, 0.08)",
-                hovertemplate=f"{x_lbl}: %{{x:.1f}}<br>Probabilitas: <b>%{{y:.1f}}%</b><extra></extra>",
+                hovertemplate=f"{x_lbl}: %{{x:.1f}}<br>Skor Risiko: <b>%{{y:.1f}}%</b><extra></extra>",
             )
         )
         fig_wi.add_hline(
             y=thresh_pct,
             line_dash="dot",
             line_color=PALETTE["ochre"],
-            annotation_text=f"Threshold {thresh_pct:.0f}%",
+            annotation_text=f"Ambang t* = {sim_thresh:.2f}",
             annotation_position="top left",
             annotation_font_size=10.5,
             annotation_font_color="#9A670E",
@@ -1079,13 +1130,13 @@ with tab_calc:
                 text=[f"Saat ini ({prob_pct:.1f}%)"],
                 textposition="top center",
                 textfont=dict(size=11, color=PALETTE["terracotta"]),
-                hovertemplate=f"<b>Pasien Saat Ini</b><br>{x_lbl}: {cur_x:.1f}<br>Probabilitas: {prob_pct:.1f}%<extra></extra>",
+                hovertemplate=f"<b>Pasien Saat Ini</b><br>{x_lbl}: {cur_x:.1f}<br>Skor Risiko: {prob_pct:.1f}%<extra></extra>",
             )
         )
         style_fig(fig_wi, height=255, show_legend=False)
         fig_wi.update_layout(
             xaxis_title=x_lbl,
-            yaxis_title="Probabilitas Stroke (%)",
+            yaxis_title="Skor Risiko Stroke (%)",
             yaxis_range=[0, 105],
         )
         st.plotly_chart(fig_wi, use_container_width=True)
@@ -1096,10 +1147,11 @@ with tab_calc:
             '<div style="font-weight:700; font-size:1.02rem; color:#1C1917; margin-bottom:0.25rem;">6 Faktor Terbesar pada Profil Ini</div>',
             unsafe_allow_html=True,
         )
-        scaler_step = lr_model.named_steps["scaler"]
-        lr_step = lr_model.named_steps["model"]
-        x_scaled = scaler_step.transform(X_in)[0]
-        contrib = pd.Series(x_scaled * lr_step.coef_[0], index=feature_cols)
+        pre_step = lr_pipe.named_steps["preprocess"]
+        lr_step = lr_pipe.named_steps["model"]
+        feat_names = list(pre_step.get_feature_names_out())
+        x_trans = pre_step.transform(X_in)[0]
+        contrib = pd.Series(x_trans * lr_step.coef_[0], index=feat_names)
         top6 = contrib.reindex(contrib.abs().sort_values(ascending=False).index).head(6).sort_values()
 
         fig_c = go.Figure(
@@ -1117,15 +1169,16 @@ with tab_calc:
         style_fig(fig_c, height=250, show_legend=False)
         max_abs = max(abs(float(top6.min())), abs(float(top6.max())), 0.25)
         fig_c.update_layout(
-            xaxis_title="Log-Odds (Terakota = Menaikkan Risiko · Hijau Sage = Menurunkan)",
+            xaxis_title="Kontribusi Log-Odds (Terakota = Menaikkan · Hijau Sage = Menurunkan)",
             yaxis_title="",
             xaxis_range=[-max_abs * 1.32, max_abs * 1.32],
         )
         st.plotly_chart(fig_c, use_container_width=True)
 
         st.caption(
-            "Disclaimer: Skrining prediktif ini dikembangkan untuk kebutuhan akademik Data Mining dan Visualisasi "
-            "berdasarkan Stroke Prediction Dataset, bukan sebagai pengganti diagnosis klinis tenaga medis."
+            "Disclaimer: Model ini ditujukan sebagai alat bantu skrining awal untuk tujuan akademik "
+            "(precision 0,141; sekitar 6 dari 7 kasus bertanda risiko tinggi ternyata tidak stroke), "
+            "bukan pengganti diagnosis klinis tenaga medis profesional."
         )
 
 
@@ -1134,49 +1187,65 @@ with tab_calc:
 # ==========================================
 with tab_eval:
     st.markdown(
-        '<div class="sec-tag">01 / KOMPARASI ALGORITMA</div>'
+        '<div class="sec-tag">01 / KOMPARASI 3 SKENARIO &amp; 3 ALGORITMA</div>'
         '<div class="sec-head">Perbandingan Kinerja Logistic Regression, Random Forest, dan XGBoost</div>'
-        '<div class="sec-sub">Ketiga algoritma dilatih dalam pipeline StandardScaler → SMOTE di dalam stratified 5-fold CV, '
-        'kemudian dioptimasi menggunakan GridSearchCV berbasis F2-Score dan diuji pada 20% data asli tanpa SMOTE (n = 1.022).</div>',
+        '<div class="sec-sub">Seluruh model dilatih dengan 8 prediktor signifikan, imputasi median dan SMOTE (k=5, rasio 1:1) '
+        'di dalam pipeline latih, tuning ROC-AUC via stratified 5-fold CV, optimasi ambang t* berbasis F2-Score, '
+        'serta dievaluasi pada 20% data uji asli (n = 1.022; 50 kasus stroke).</div>',
         unsafe_allow_html=True,
     )
 
-    tbl_col, dumb_col = st.columns([1.25, 1.0], gap="large")
+    skenario_pilih = st.radio(
+        "Pilih Skenario Evaluasi (Tabel 5 Artikel):",
+        ["SMOTE + Ambang Optimal F2", "SMOTE (t = 0.50)", "Tanpa SMOTE (t = 0.50)"],
+        horizontal=True,
+    )
+    active_eval_df = EVAL_TABLES[skenario_pilih]
+
+    tbl_col, dumb_col = st.columns([1.3, 1.0], gap="large")
     with tbl_col:
-        st.markdown("**Tabel Performa Akhir pada Data Uji (Setelah Tuning F2-Score)**")
+        st.markdown(f"**Tabel Kinerja Data Uji — {skenario_pilih}**")
+        fmt_dict = {c: "{:.3f}" for c in active_eval_df.columns}
+        if "Ambang t*" in fmt_dict:
+            fmt_dict["Ambang t*"] = "{:.2f}"
+        if "Ambang t" in fmt_dict:
+            fmt_dict["Ambang t"] = "{:.2f}"
+        highlight_cols = [c for c in ["Recall", "F1", "F2", "ROC-AUC", "PR-AUC"] if c in active_eval_df.columns]
         st.dataframe(
-            TEST_EVAL_BENCHMARK_DF.style.format("{:.3f}").highlight_max(axis=0, color="#EEF2FA"),
+            active_eval_df.style.format(fmt_dict).highlight_max(subset=highlight_cols, axis=0, color="#EEF2FA"),
             use_container_width=True,
         )
-        with st.expander("Rincian Hyperparameter Terbaik & Baseline 5-Fold CV"):
-            st.markdown("**Konfigurasi Terbaik GridSearchCV (F2-Score)**")
-            st.dataframe(TUNING_SUMMARY_DF, use_container_width=True)
-            st.markdown("**Performa Baseline 5-Fold CV (Parameter Default)**")
-            st.dataframe(CV_BASELINE_DF.style.format("{:.3f}"), use_container_width=True)
+
+        with st.expander("Lihat Tabel 4 Artikel: Hyperparameter Terbaik & Ambang Optimal F2"):
+            st.dataframe(
+                TUNING_TABLE_DF.style.format({"ROC-AUC CV": "{:.3f}", "F2 CV": "{:.3f}", "Ambang t*": "{:.2f}"}),
+                use_container_width=True,
+            )
 
         st.markdown(
             """
             <div class="note-strip">
-                <strong>Mengapa Logistic Regression (C = 0.01) terpilih?</strong>
-                Pada data uji asli, Logistic Regression mencatat <strong>ROC-AUC tertinggi (0,840)</strong> dan
-                <strong>Recall 0,800</strong> (40 dari 50 kasus stroke tertangkap) dengan Precision lebih seimbang dibanding
-                Random Forest (0,112). Akurasi tidak dijadikan acuan utama karena ketimpangan kelas 95:5.
+                <strong>Ringkasan Hasil Utama:</strong> Tanpa SMOTE, akurasi mencapai 93–95% tetapi hanya 1–2 dari 50 pasien stroke
+                terdeteksi (Recall 0,02–0,04). SMOTE menaikkan Recall Logistic Regression menjadi 0,800, sementara optimasi ambang F2
+                meningkatkan Recall Random Forest (0,760) dan XGBoost (0,740) serta menurunkan alarm palsu LR dari 272 menjadi 243
+                (F2 naik 0,391 → 0,414; ROC-AUC 0,841; PR-AUC 0,267).
             </div>
             """,
             unsafe_allow_html=True,
         )
 
     with dumb_col:
-        st.markdown("**Dampak Tuning F2-Score terhadap Recall (Sebelum vs Sesudah)**")
+        st.markdown("**Dampak SMOTE & Ambang F2 terhadap Recall (Data Uji)**")
         models_order = ["XGBoost", "Random Forest", "Logistic Regression"]
-        rec_before = [CV_BASELINE_DF.loc[m, "Recall"] for m in models_order]
-        rec_after = [TEST_EVAL_BENCHMARK_DF.loc[m, "Recall"] for m in models_order]
+        r_no = [EVAL_TABLES["Tanpa SMOTE (t = 0.50)"].loc[m, "Recall"] for m in models_order]
+        r_sm = [EVAL_TABLES["SMOTE (t = 0.50)"].loc[m, "Recall"] for m in models_order]
+        r_f2 = [EVAL_TABLES["SMOTE + Ambang Optimal F2"].loc[m, "Recall"] for m in models_order]
 
         fig_dumb = go.Figure()
-        for m, b, a in zip(models_order, rec_before, rec_after):
+        for m, v0, v2 in zip(models_order, r_no, r_f2):
             fig_dumb.add_trace(
                 go.Scatter(
-                    x=[b, a],
+                    x=[v0, v2],
                     y=[m, m],
                     mode="lines",
                     line=dict(color=PALETTE["stone_light"], width=4),
@@ -1186,92 +1255,65 @@ with tab_eval:
             )
         fig_dumb.add_trace(
             go.Scatter(
-                x=rec_before,
+                x=r_no,
                 y=models_order,
                 mode="markers+text",
-                name="Default CV",
-                marker=dict(size=12, color=PALETTE["stone"], line=dict(width=1.5, color="#FFFFFF")),
-                text=[f"{v:.2f}" for v in rec_before],
+                name="Tanpa SMOTE",
+                marker=dict(size=11, color=PALETTE["stone"], line=dict(width=1.5, color="#FFFFFF")),
+                text=[f"{v:.2f}" for v in r_no],
                 textposition="bottom center",
-                textfont=dict(size=10.5, color="#57534E"),
+                textfont=dict(size=10, color="#57534E"),
             )
         )
         fig_dumb.add_trace(
             go.Scatter(
-                x=rec_after,
+                x=r_sm,
                 y=models_order,
                 mode="markers+text",
-                name="Setelah Tuning F2",
+                name="SMOTE (t=0.50)",
+                marker=dict(size=11, color=PALETTE["ochre"], line=dict(width=1.5, color="#FFFFFF")),
+                text=[f"{v:.2f}" for v in r_sm],
+                textposition="bottom center",
+                textfont=dict(size=10, color="#9A670E"),
+            )
+        )
+        fig_dumb.add_trace(
+            go.Scatter(
+                x=r_f2,
+                y=models_order,
+                mode="markers+text",
+                name="SMOTE + Ambang F2",
                 marker=dict(size=13, color=PALETTE["terracotta"], line=dict(width=2, color="#FFFFFF")),
-                text=[f"{v:.2f}" for v in rec_after],
+                text=[f"{v:.2f}" for v in r_f2],
                 textposition="top center",
                 textfont=dict(size=11, color=PALETTE["terracotta"]),
             )
         )
-        style_fig(fig_dumb, height=310, show_legend=True)
+        style_fig(fig_dumb, height=320, show_legend=True)
         fig_dumb.update_layout(
-            xaxis_title="Skor Recall (Sensitivitas Deteksi Stroke)",
+            xaxis_title="Skor Recall pada 50 Pasien Stroke (Data Uji)",
             yaxis_title="",
-            xaxis_range=[0, 1.0],
+            xaxis_range=[-0.04, 1.0],
         )
         st.plotly_chart(fig_dumb, use_container_width=True)
 
     st.markdown("<div style='height:0.6rem;'></div>", unsafe_allow_html=True)
 
-    # Baris 2: Grouped Bar Chart Metrik Uji + Kurva ROC Komparatif
-    ev_left, ev_right = st.columns(2, gap="large")
-    with ev_left:
-        st.markdown(
-            '<div class="sec-tag">02 / KOMPARASI MULTI-METRIK</div>'
-            '<div class="sec-head">Perbandingan Skor pada Data Uji</div>',
-            unsafe_allow_html=True,
-        )
-        metric_cols = ["Recall", "Precision", "F1-Score", "ROC-AUC"]
-        m_colors = {
-            "Recall": PALETTE["terracotta"],
-            "Precision": PALETTE["ochre"],
-            "F1-Score": PALETTE["stone"],
-            "ROC-AUC": PALETTE["cobalt"],
-        }
-        fig_bar = go.Figure()
-        for m in metric_cols:
-            fig_bar.add_trace(
-                go.Bar(
-                    name=m,
-                    x=TEST_EVAL_BENCHMARK_DF.index.tolist(),
-                    y=TEST_EVAL_BENCHMARK_DF[m].tolist(),
-                    marker_color=m_colors[m],
-                    text=[f"{v:.2f}" for v in TEST_EVAL_BENCHMARK_DF[m]],
-                    textposition="outside",
-                    textfont=dict(size=10.5),
-                )
-            )
-        style_fig(fig_bar, height=380, show_legend=True)
-        fig_bar.update_layout(barmode="group", yaxis_range=[0, 1.08], yaxis_title="Skor Evaluasi")
-        st.plotly_chart(fig_bar, use_container_width=True)
+    # Baris 2: Kurva ROC & Kurva Precision-Recall (Gambar 5 Artikel / Slide 12 PPT)
+    roc_col, pr_col = st.columns(2, gap="large")
+    roc_styles = {
+        "Logistic Regression": (PALETTE["terracotta"], 2.8, "solid"),
+        "Random Forest": (PALETTE["cobalt"], 2.2, "solid"),
+        "XGBoost": (PALETTE["ochre"], 2.2, "solid"),
+    }
 
-    with ev_right:
+    with roc_col:
         st.markdown(
-            '<div class="sec-tag">03 / DISKRIMINASI KELAS</div>'
-            '<div class="sec-head">Kurva ROC Komparatif (Data Uji)</div>',
+            '<div class="sec-tag">02 / DISKRIMINASI KELAS</div>'
+            '<div class="sec-head">Kurva ROC pada Data Uji</div>',
             unsafe_allow_html=True,
         )
-        roc_styles = {
-            "Logistic Regression": (PALETTE["cobalt"], 3.0, "solid"),
-            "XGBoost": (PALETTE["ochre"], 2.2, "solid"),
-            "Random Forest": (PALETTE["stone"], 2.0, "dash"),
-        }
         fig_roc = go.Figure()
-        fig_roc.add_vrect(
-            x0=0,
-            x1=0.2,
-            fillcolor="rgba(39, 60, 117, 0.06)",
-            line_width=0,
-            annotation_text="Zona FPR < 0.2 (LR unggul)",
-            annotation_position="top left",
-            annotation_font_size=10.5,
-            annotation_font_color=PALETTE["cobalt"],
-        )
         for m_name, m_pipe in models_dict.items():
             probs_m = m_pipe.predict_proba(X_test)[:, 1]
             fpr_m, tpr_m, _ = roc_curve(y_test, probs_m)
@@ -1282,9 +1324,9 @@ with tab_eval:
                     x=fpr_m,
                     y=tpr_m,
                     mode="lines",
-                    name=f"{m_name} ({auc_m:.3f})",
+                    name=f"{m_name} (AUC = {auc_m:.3f})",
                     line=dict(color=col_l, width=w_l, dash=dash_l),
-                    hovertemplate="FPR: %{x:.2f}<br>Recall: %{y:.2f}<extra>" + m_name + "</extra>",
+                    hovertemplate="FPR: %{x:.2f}<br>Recall (TPR): %{y:.2f}<extra>" + m_name + "</extra>",
                 )
             )
         fig_roc.add_trace(
@@ -1292,11 +1334,11 @@ with tab_eval:
                 x=[0, 1],
                 y=[0, 1],
                 mode="lines",
-                name="Acak (0.500)",
-                line=dict(color="#D6D3CE", width=1.4, dash="dot"),
+                name="Garis Acak (0.500)",
+                line=dict(color="#A8A29E", width=1.4, dash="dash"),
             )
         )
-        style_fig(fig_roc, height=380, show_legend=True)
+        style_fig(fig_roc, height=375, show_legend=True)
         fig_roc.update_layout(
             xaxis_title="False Positive Rate (FPR)",
             yaxis_title="True Positive Rate (Recall)",
@@ -1305,20 +1347,69 @@ with tab_eval:
         )
         st.plotly_chart(fig_roc, use_container_width=True)
 
+    with pr_col:
+        st.markdown(
+            '<div class="sec-tag">03 / EVALUASI DATA TIDAK SEIMBANG</div>'
+            '<div class="sec-head">Kurva Precision-Recall pada Data Uji</div>',
+            unsafe_allow_html=True,
+        )
+        fig_pr = go.Figure()
+        baseline_pr = float(y_test.mean())
+        for m_name, m_pipe in models_dict.items():
+            probs_m = m_pipe.predict_proba(X_test)[:, 1]
+            prec_m, rec_m, _ = precision_recall_curve(y_test, probs_m)
+            ap_m = average_precision_score(y_test, probs_m)
+            col_l, w_l, dash_l = roc_styles.get(m_name, (PALETTE["sage"], 2.0, "solid"))
+            fig_pr.add_trace(
+                go.Scatter(
+                    x=rec_m,
+                    y=prec_m,
+                    mode="lines",
+                    name=f"{m_name} (AP = {ap_m:.3f})",
+                    line=dict(color=col_l, width=w_l, dash=dash_l),
+                    hovertemplate="Recall: %{x:.2f}<br>Precision: %{y:.2f}<extra>" + m_name + "</extra>",
+                )
+            )
+        fig_pr.add_hline(
+            y=baseline_pr,
+            line_dash="dash",
+            line_color="#A8A29E",
+            annotation_text=f"Baseline Prevalensi ({baseline_pr:.3f})",
+            annotation_position="top right",
+            annotation_font_size=10.5,
+            annotation_font_color="#78716C",
+        )
+        style_fig(fig_pr, height=375, show_legend=True)
+        fig_pr.update_layout(
+            xaxis_title="Recall",
+            yaxis_title="Precision",
+            xaxis_range=[0, 1],
+            yaxis_range=[0, 1.03],
+        )
+        st.plotly_chart(fig_pr, use_container_width=True)
+
     st.markdown("<div style='height:0.6rem;'></div>", unsafe_allow_html=True)
 
-    # Baris 3: Eksplorasi Threshold & Confusion Matrix Live pada Data Uji
+    # Baris 3: Grouped Bar Chart Metrik & Simulasi Threshold Live
     st.markdown(
-        '<div class="sec-tag">04 / SIMULASI THRESHOLD DATA UJI</div>'
-        '<div class="sec-head">Trade-off Recall vs Precision &amp; Confusion Matrix Interaktif</div>'
-        '<div class="sec-sub">Geser ambang batas klasifikasi untuk melihat perubahan jumlah pasien stroke tertangkap (TP), '
-        'pasien terlewat (FN), dan alarm palsu (FP) secara langsung pada 1.022 data uji.</div>',
+        '<div class="sec-tag">04 / SIMULASI THRESHOLD &amp; CONFUSION MATRIX DATA UJI</div>'
+        '<div class="sec-head">Trade-off Recall vs Precision pada Ambang Optimal F2-Score</div>'
+        '<div class="sec-sub">Secara default, slider diatur pada ambang optimal F2 tiap model '
+        '(LR = 0,53 · RF = 0,24 · XGBoost = 0,18). Geser ambang untuk melihat dampak langsungnya pada Confusion Matrix.</div>',
         unsafe_allow_html=True,
     )
 
     tc1, tc2 = st.columns([1.1, 1.4])
     eval_model_name = tc1.selectbox("Pilih Model untuk Uji Threshold:", list(models_dict.keys()))
-    eval_thresh = tc2.slider("Ambang Batas Probabilitas (Threshold):", 0.10, 0.90, 0.50, 0.05)
+    default_t_for_model = OPTIMAL_THRESHOLDS.get(eval_model_name, 0.50)
+    eval_thresh = tc2.slider(
+        f"Ambang Batas Probabilitas (Ambang Optimal F2 {eval_model_name} = {default_t_for_model:.2f}):",
+        min_value=0.05,
+        max_value=0.95,
+        value=float(default_t_for_model),
+        step=0.01,
+        key=f"thresh_slider_{eval_model_name}",
+    )
 
     probs_sel = models_dict[eval_model_name].predict_proba(X_test)[:, 1]
     preds_sel = (probs_sel >= eval_thresh).astype(int)
@@ -1336,7 +1427,7 @@ with tab_eval:
     mm2.markdown(f'<div class="mini-metric"><div class="mini-metric-lbl">F2-Score</div><div class="mini-metric-val" style="color:#273C75;">{m_f2:.3f}</div></div>', unsafe_allow_html=True)
     mm3.markdown(f'<div class="mini-metric"><div class="mini-metric-lbl">Precision</div><div class="mini-metric-val">{m_prec:.3f}</div></div>', unsafe_allow_html=True)
     mm4.markdown(f'<div class="mini-metric"><div class="mini-metric-lbl">F1-Score</div><div class="mini-metric-val">{m_f1:.3f}</div></div>', unsafe_allow_html=True)
-    mm5.markdown(f'<div class="mini-metric"><div class="mini-metric-lbl">Accuracy</div><div class="mini-metric-val">{m_acc:.3f}</div></div>', unsafe_allow_html=True)
+    mm5.markdown(f'<div class="mini-metric"><div class="mini-metric-lbl">Akurasi</div><div class="mini-metric-val">{m_acc:.3f}</div></div>', unsafe_allow_html=True)
 
     st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
 
@@ -1345,8 +1436,8 @@ with tab_eval:
         fig_cm = go.Figure(
             go.Heatmap(
                 z=cm_live,
-                x=["Prediksi: Non-Stroke", "Prediksi: Stroke"],
-                y=["Aktual: Non-Stroke", "Aktual: Stroke"],
+                x=["Prediksi: Tidak Stroke", "Prediksi: Stroke"],
+                y=["Aktual: Tidak Stroke", "Aktual: Stroke"],
                 colorscale=[[0.0, "#FBFBF9"], [0.5, "#D9E2F3"], [1.0, "#273C75"]],
                 text=[
                     [f"{tn}<br>(True Negative)", f"{fp}<br>(False Positive)"],
@@ -1363,7 +1454,7 @@ with tab_eval:
         st.plotly_chart(fig_cm, use_container_width=True)
 
     with trade_col:
-        ths = np.linspace(0.10, 0.90, 33)
+        ths = np.linspace(0.05, 0.95, 46)
         recs_t, precs_t, f2s_t = [], [], []
         for th in ths:
             pr = (probs_sel >= th).astype(int)
@@ -1451,7 +1542,6 @@ with tab_eda:
                 .reset_index()
             )
             age_grp["pct"] = age_grp["mean"] * 100
-            age_grp["grup"] = age_grp[split_col].map({0: f"Tanpa {split_by}", 1: f"Dengan {split_by}"})
 
             fig_age = go.Figure()
             for g_val, g_name, g_col, g_w in [
@@ -1509,7 +1599,7 @@ with tab_eda:
             fig_com.update_layout(
                 xaxis_title="Persentase Kasus Stroke (%)",
                 yaxis_title="",
-                xaxis_range=[0, max(float(com_df["pct"].max()) * 1.38, 10.0)],
+                xaxis_range=[0, max(float(com_df["pct"].max()) * 1.42, 10.0)],
             )
             st.plotly_chart(fig_com, use_container_width=True)
 
@@ -1526,17 +1616,17 @@ with tab_eda:
             num_map = {
                 "age": "Usia (tahun)",
                 "avg_glucose_level": "Kadar Glukosa Darah (mg/dL)",
-                "bmi": "Body Mass Index (BMI)",
+                "bmi": "Body Mass Index (BMI, sebelum imputasi)",
             }
             sel_num = st.selectbox("Pilih Variabel Numerik:", list(num_map.keys()), format_func=lambda k: num_map[k])
 
             fig_v = go.Figure()
             for lbl_val, lbl_col in [("Non-Stroke", PALETTE["stone"]), ("Stroke", PALETTE["terracotta"])]:
-                sub_v = df_f[df_f["stroke_label"] == lbl_val]
+                sub_v = df_f[df_f["stroke_label"] == lbl_val][sel_num].dropna()
                 if len(sub_v) > 0:
                     fig_v.add_trace(
                         go.Violin(
-                            y=sub_v[sel_num],
+                            y=sub_v,
                             x=[lbl_val] * len(sub_v),
                             name=lbl_val,
                             box_visible=True,
@@ -1560,8 +1650,8 @@ with tab_eda:
                 "work_type": "Jenis Pekerjaan",
                 "smoking_status": "Status Merokok",
                 "ever_married": "Status Pernikahan",
-                "gender": "Jenis Kelamin",
-                "Residence_type": "Tipe Tempat Tinggal",
+                "gender": "Jenis Kelamin (tidak signifikan, p=0,560)",
+                "Residence_type": "Tipe Tempat Tinggal (tidak signifikan, p=0,300)",
             }
             sel_cat = st.selectbox("Pilih Variabel Kategorik:", list(cat_map.keys()), format_func=lambda k: cat_map[k])
             cat_df = (
@@ -1610,91 +1700,139 @@ with tab_eda:
             )
             st.plotly_chart(fig_lol, use_container_width=True)
 
-        st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
+        st.markdown("<div style='height:0.6rem;'></div>", unsafe_allow_html=True)
 
-        # Baris 3: Interpretabilitas Fitur (Koefisien LR & Mutual Information) + Korelasi
-        r3_a, r3_b = st.columns([1.2, 1.0], gap="large")
-        with r3_a:
-            st.markdown(
-                '<div class="sec-tag">IDENTIFIKASI FAKTOR DOMINAN</div>'
-                '<div class="sec-head">Koefisien Logistic Regression vs Mutual Information</div>',
-                unsafe_allow_html=True,
+        # Baris 3: Faktor Paling Berpengaruh (Odds Ratio LR / Feature Importance RF & XGB / Tabel Seleksi Fitur)
+        st.markdown(
+            '<div class="sec-tag">02 / INTERPRETASI &amp; SELEKSI FITUR</div>'
+            '<div class="sec-head">Faktor Paling Berpengaruh (Odds Ratio, Feature Importance, &amp; Uji Statistik)</div>',
+            unsafe_allow_html=True,
+        )
+        imp_mode = st.radio(
+            "Pilih Tampilan Analisis Faktor:",
+            [
+                "Odds Ratio & Koefisien Logistic Regression",
+                "Feature Importance (Random Forest vs XGBoost)",
+                "Tabel Uji Statistik Seleksi Fitur (Chi-square & Mann-Whitney U)",
+            ],
+            horizontal=True,
+        )
+
+        if imp_mode.startswith("Odds Ratio"):
+            pre_lr = lr_pipe.named_steps["preprocess"]
+            lr_m = lr_pipe.named_steps["model"]
+            f_names = list(pre_lr.get_feature_names_out())
+            or_df = pd.DataFrame(
+                {
+                    "Fitur": [FEATURE_LABELS_ID.get(c, c) for c in f_names],
+                    "Koefisien (β)": lr_m.coef_[0],
+                    "Odds Ratio": np.exp(lr_m.coef_[0]),
+                }
             )
-            imp_mode = st.radio(
-                "Pilih Metode Peringkat Fitur:",
-                ["Koefisien Logistic Regression (Model Terpilih)", "Mutual Information (Seleksi Fitur Data Latih)"],
-                horizontal=True,
-            )
-            if imp_mode.startswith("Koefisien"):
-                lr_step = lr_model.named_steps["model"]
-                koef_s = pd.Series(lr_step.coef_[0], index=feature_cols).sort_values()
-                fig_imp = go.Figure(
+            or_df["abs_b"] = or_df["Koefisien (β)"].abs()
+            top_or = or_df.sort_values("abs_b", ascending=False).head(10).sort_values("Odds Ratio", ascending=True)
+
+            oc1, oc2 = st.columns([1.35, 1.0], gap="large")
+            with oc1:
+                fig_or = go.Figure(
                     go.Bar(
-                        x=koef_s.values,
-                        y=[FEATURE_LABELS_ID.get(c, c) for c in koef_s.index],
+                        x=top_or["Odds Ratio"],
+                        y=top_or["Fitur"],
                         orientation="h",
-                        marker_color=[PALETTE["terracotta"] if v > 0 else PALETTE["sage"] for v in koef_s.values],
-                        text=[f"{v:+.2f}" for v in koef_s.values],
+                        marker_color=[PALETTE["terracotta"] if v > 1.0 else PALETTE["sage"] for v in top_or["Odds Ratio"]],
+                        text=[f"OR = {o:.2f} (β = {b:+.2f})" for o, b in zip(top_or["Odds Ratio"], top_or["Koefisien (β)"])],
                         textposition="outside",
-                        hovertemplate="<b>%{y}</b><br>Koefisien: %{x:+.3f}<extra></extra>",
+                        hovertemplate="<b>%{y}</b><br>Odds Ratio: %{x:.2f}<extra></extra>",
                     )
                 )
-                fig_imp.add_vline(x=0, line_color="#44403C", line_width=1.2)
-                style_fig(fig_imp, height=400, show_legend=False)
-                fig_imp.update_layout(
-                    xaxis_title="Koefisien Terstandarisasi (Terakota = Menaikkan Risiko)",
+                fig_or.add_vline(x=1.0, line_color="#44403C", line_dash="dot", line_width=1.3)
+                style_fig(fig_or, height=390, show_legend=False)
+                fig_or.update_layout(
+                    xaxis_title="Odds Ratio (OR > 1 menaikkan odds stroke · OR < 1 menurunkan)",
                     yaxis_title="",
-                    xaxis_range=[min(float(koef_s.min()) * 1.4, -0.35), float(koef_s.max()) * 1.18],
+                    xaxis_range=[0, float(top_or["Odds Ratio"].max()) * 1.32],
                 )
-                st.plotly_chart(fig_imp, use_container_width=True)
-            else:
-                mi_max = float(mi_scores.max())
-                fig_mi = go.Figure(
+                st.plotly_chart(fig_or, use_container_width=True)
+            with oc2:
+                st.markdown("**5 Prediktor dengan Pengaruh Terbesar (Tabel 6 Artikel)**")
+                st.dataframe(
+                    or_df.sort_values("abs_b", ascending=False)
+                    .head(5)[["Fitur", "Koefisien (β)", "Odds Ratio"]]
+                    .set_index("Fitur")
+                    .style.format({"Koefisien (β)": "{:+.3f}", "Odds Ratio": "{:.2f}"}),
+                    use_container_width=True,
+                )
+                st.markdown(
+                    """
+                    <div class="note-strip">
+                        <strong>Interpretasi Klinis:</strong> Setiap kenaikan 1 simpangan baku usia (~22,6 tahun)
+                        melipatkan <em>odds</em> stroke sekitar <strong>5,1 kali</strong>. Riwayat hipertensi menaikkan
+                        <em>odds</em> sekitar <strong>1,42 kali</strong>, dan setiap kenaikan 1 SD kadar glukosa
+                        menaikkan <em>odds</em> sekitar <strong>1,22 kali</strong>.
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+        elif imp_mode.startswith("Feature Importance"):
+            fi_c1, fi_c2 = st.columns(2, gap="large")
+            rf_pre = models_dict["Random Forest"].named_steps["preprocess"]
+            rf_mod = models_dict["Random Forest"].named_steps["model"]
+            rf_names = [FEATURE_LABELS_ID.get(c, c) for c in rf_pre.get_feature_names_out()]
+            rf_s = pd.Series(rf_mod.feature_importances_, index=rf_names).sort_values(ascending=True).tail(10)
+
+            with fi_c1:
+                st.markdown("**Top 10 Feature Importance — Random Forest**")
+                fig_rf_fi = go.Figure(
                     go.Bar(
-                        x=mi_scores.values,
-                        y=[FEATURE_LABELS_ID.get(c, c) for c in mi_scores.index],
+                        x=rf_s.values,
+                        y=rf_s.index,
                         orientation="h",
-                        marker_color=[PALETTE["cobalt"] if v >= mi_max * 0.7 else PALETTE["stone_light"] for v in mi_scores.values],
-                        text=[f"{v:.4f}" for v in mi_scores.values],
+                        marker_color=PALETTE["cobalt"],
+                        text=[f"{v:.3f}" for v in rf_s.values],
                         textposition="outside",
-                        hovertemplate="<b>%{y}</b><br>Mutual Information: %{x:.4f}<extra></extra>",
                     )
                 )
-                style_fig(fig_mi, height=400, show_legend=False)
-                fig_mi.update_layout(
-                    xaxis_title="Skor Mutual Information (Data Latih)",
+                style_fig(fig_rf_fi, height=380, show_legend=False)
+                fig_rf_fi.update_layout(
+                    xaxis_title="Importance (Mean Decrease in Impurity)",
                     yaxis_title="",
-                    xaxis_range=[0, mi_max * 1.24],
+                    xaxis_range=[0, float(rf_s.max()) * 1.24],
                 )
-                st.plotly_chart(fig_mi, use_container_width=True)
+                st.plotly_chart(fig_rf_fi, use_container_width=True)
 
-        with r3_b:
-            st.markdown(
-                '<div class="sec-tag">CEK MULTIKOLINEARITAS</div>'
-                '<div class="sec-head">Matriks Korelasi Variabel Klinis</div>',
-                unsafe_allow_html=True,
+            with fi_c2:
+                st.markdown("**Top 10 Feature Importance — XGBoost**")
+                if "XGBoost" in models_dict:
+                    xgb_pre = models_dict["XGBoost"].named_steps["preprocess"]
+                    xgb_mod = models_dict["XGBoost"].named_steps["model"]
+                    xgb_names = [FEATURE_LABELS_ID.get(c, c) for c in xgb_pre.get_feature_names_out()]
+                    xgb_s = pd.Series(xgb_mod.feature_importances_, index=xgb_names).sort_values(ascending=True).tail(10)
+                    fig_xgb_fi = go.Figure(
+                        go.Bar(
+                            x=xgb_s.values,
+                            y=xgb_s.index,
+                            orientation="h",
+                            marker_color=PALETTE["ochre"],
+                            text=[f"{v:.3f}" for v in xgb_s.values],
+                            textposition="outside",
+                        )
+                    )
+                    style_fig(fig_xgb_fi, height=380, show_legend=False)
+                    fig_xgb_fi.update_layout(
+                        xaxis_title="Importance (Gain)",
+                        yaxis_title="",
+                        xaxis_range=[0, float(xgb_s.max()) * 1.24],
+                    )
+                    st.plotly_chart(fig_xgb_fi, use_container_width=True)
+                else:
+                    st.info("Paket `xgboost` belum terpasang pada lingkungan ini.")
+        else:
+            st.dataframe(fs_table, use_container_width=True, hide_index=True)
+            st.caption(
+                "Ukuran efek: rank-biserial r untuk Mann-Whitney U (numerik) dan Cramér's V untuk Chi-square (kategorik). "
+                "Variabel dengan p < 0,05 dipertahankan (8 dari 10 prediktor)."
             )
-            corr_cols = ["age", "avg_glucose_level", "bmi", "hypertension", "heart_disease", "stroke"]
-            corr_lbls = ["Usia", "Glukosa", "BMI", "Hipertensi", "Jantung", "Stroke"]
-            c_mat = df_f[corr_cols].corr().round(2)
-
-            fig_corr = go.Figure(
-                go.Heatmap(
-                    z=c_mat.values,
-                    x=corr_lbls,
-                    y=corr_lbls,
-                    colorscale=[[0.0, "#2E6F5E"], [0.5, "#FAF9F6"], [1.0, "#C84B31"]],
-                    zmin=-0.4,
-                    zmax=1.0,
-                    text=c_mat.values,
-                    texttemplate="%{text:.2f}",
-                    textfont=dict(size=11.5),
-                    hovertemplate="%{y} vs %{x}: <b>%{z:.2f}</b><extra></extra>",
-                )
-            )
-            style_fig(fig_corr, height=435, show_legend=False)
-            fig_corr.update_layout(yaxis=dict(autorange="reversed"))
-            st.plotly_chart(fig_corr, use_container_width=True)
 
 
 # ==========================================
@@ -1703,17 +1841,17 @@ with tab_eda:
 with tab_method:
     st.markdown(
         '<div class="sec-tag">01 / ARSITEKTUR PIPELINE</div>'
-        '<div class="sec-head">Alur Data Mining Tanpa Kebocoran Data (Data Leakage)</div>',
+        '<div class="sec-head">Alur Data Mining Bebas Kebocoran Data (Data Leakage)</div>',
         unsafe_allow_html=True,
     )
 
     p1, p2, p3, p4, p5 = st.columns(5)
     steps = [
-        ("TAHAP 01", "Pembersihan Data", "Hapus kolom id, keluarkan 1 baris gender='Other', imputasi 201 missing value BMI dengan median (28,1) → 5.109 pasien."),
-        ("TAHAP 02", "Encoding & Split", "One-Hot Encoding (drop_first=True) menghasilkan 15 fitur. Stratified split 80% latih (4.087) dan 20% uji (1.022)."),
-        ("TAHAP 03", "Pipeline SMOTE", "StandardScaler → SMOTE → Model dirangkai di imblearn.Pipeline agar oversampling hanya berjalan di tiap training fold."),
-        ("TAHAP 04", "Tuning F2-Score", "GridSearchCV 5-fold memilih hyperparameter terbaik berdasarkan F2-Score untuk memprioritaskan sensitivitas (Recall)."),
-        ("TAHAP 05", "Evaluasi & Deploy", "Uji akhir pada 20% data asli (proporsi 95:5). Logistic Regression (C=0.01) dipilih sebagai model utama di Streamlit."),
+        ("TAHAP 01", "Pembersihan & Seleksi", "Hapus id & 1 baris gender='Other' (n=5.109). Uji Chi-square & Mann-Whitney U memilih 8 prediktor signifikan (buang gender & Residence_type)."),
+        ("TAHAP 02", "Split Stratified 80:20", "Membagi data menjadi 4.087 data latih (199 stroke) dan 1.022 data uji (50 stroke) dengan proporsi kelas identik."),
+        ("TAHAP 03", "Pipeline & SMOTE", "Imputasi median BMI, One-Hot Encoding, z-score khusus LR, serta SMOTE (k=5, rasio 1:1) dijalankan eksklusif di tiap fold latih."),
+        ("TAHAP 04", "Tuning & Ambang F2", "GridSearchCV 5-fold (ROC-AUC) menentukan parameter terbaik, lalu peluang out-of-fold dipakai mencari ambang optimal F2-Score t*."),
+        ("TAHAP 05", "Evaluasi & Deploy", "Uji akhir pada data uji asli dengan Recall, Precision, F1, F2, ROC-AUC, & PR-AUC. Logistic Regression (t*=0,53) di-deploy di Streamlit."),
     ]
     for col_box, (num, title, desc) in zip([p1, p2, p3, p4, p5], steps):
         col_box.markdown(
@@ -1730,23 +1868,28 @@ with tab_method:
     st.markdown("<div style='height:1.1rem;'></div>", unsafe_allow_html=True)
 
     st.markdown(
-        '<div class="sec-tag">02 / RINGKASAN STATISTIK</div>'
-        '<div class="sec-head">Statistik Deskriptif Variabel Numerik</div>',
+        '<div class="sec-tag">02 / RINGKASAN STATISTIK (TABEL 2 ARTIKEL)</div>'
+        '<div class="sec-head">Statistik Deskriptif Variabel Numerik Berdasarkan Status Stroke</div>',
         unsafe_allow_html=True,
     )
-    sd1, sd2 = st.columns(2, gap="large")
-    with sd1:
-        st.caption("Distribusi Keseluruhan (n = 5.109)")
-        st.dataframe(
-            df_clean[["age", "avg_glucose_level", "bmi"]].describe().round(2),
-            use_container_width=True,
-        )
-    with sd2:
-        st.caption("Perbandingan Rata-rata: Non-Stroke (0) vs Stroke (1)")
-        st.dataframe(
-            df_clean.groupby("stroke")[["age", "avg_glucose_level", "bmi"]].mean().round(2),
-            use_container_width=True,
-        )
+
+    stat_rows = []
+    for col, lbl in [("age", "Usia (tahun)"), ("avg_glucose_level", "Glukosa (mg/dL)"), ("bmi", "BMI (kg/m²)")]:
+        for s_val, s_lbl in [(0, "Tidak stroke"), (1, "Stroke")]:
+            ser = df_base[df_base["stroke"] == s_val][col].dropna()
+            stat_rows.append(
+                {
+                    "Variabel": lbl,
+                    "Kelas": s_lbl,
+                    "Rata-rata": round(float(ser.mean()), 2),
+                    "Simpangan Baku": round(float(ser.std()), 2),
+                    "Median": round(float(ser.median()), 2),
+                    "Minimum": round(float(ser.min()), 2),
+                    "Maksimum": round(float(ser.max()), 2),
+                }
+            )
+    st.dataframe(pd.DataFrame(stat_rows), use_container_width=True, hide_index=True)
+    st.caption("Statistik BMI dihitung sebelum imputasi (tanpa 201 nilai hilang), konsisten dengan Tabel 2 artikel.")
 
     st.markdown("<div style='height:0.6rem;'></div>", unsafe_allow_html=True)
     st.markdown(
@@ -1761,13 +1904,13 @@ with tab_method:
         horizontal=True,
     )
     if filter_stroke_tbl.startswith("Hanya Pasien Stroke"):
-        view_tbl = df_clean[df_clean["stroke"] == 1]
+        view_tbl = df_clean_download[df_clean_download["stroke"] == 1]
     elif filter_stroke_tbl.startswith("Hanya Non-Stroke"):
-        view_tbl = df_clean[df_clean["stroke"] == 0]
+        view_tbl = df_clean_download[df_clean_download["stroke"] == 0]
     else:
-        view_tbl = df_clean
+        view_tbl = df_clean_download
 
-    csv_bytes = df_clean.to_csv(index=False).encode("utf-8")
+    csv_bytes = df_clean_download.to_csv(index=False).encode("utf-8")
     dl2.download_button(
         label="Unduh Dataset Bersih (.csv)",
         data=csv_bytes,
